@@ -470,9 +470,7 @@ func evaluateToolScopeAccess(toolName string, assignedScopes []string) ToolScope
 	}
 }
 
-func currentRobotUserCapabilities() RobotUserCapabilitiesResponse {
-	ctx := getRobotUserContext()
-
+func buildCapabilitiesResponse(robotCtx RobotUserContext) RobotUserCapabilitiesResponse {
 	toolNames := make([]string, 0, len(toolRequiredScopes))
 	for toolName := range toolRequiredScopes {
 		toolNames = append(toolNames, toolName)
@@ -481,20 +479,24 @@ func currentRobotUserCapabilities() RobotUserCapabilitiesResponse {
 
 	toolAccess := make([]ToolScopeAccess, 0, len(toolNames))
 	for _, toolName := range toolNames {
-		toolAccess = append(toolAccess, evaluateToolScopeAccess(toolName, ctx.Scopes))
+		toolAccess = append(toolAccess, evaluateToolScopeAccess(toolName, robotCtx.Scopes))
 	}
 
 	message := fmt.Sprintf("Loaded Robot User capabilities for %d scoped tool(s)", len(toolAccess))
-	if ctx.ScopeDiscoveryError != "" {
+	if robotCtx.ScopeDiscoveryError != "" {
 		message = "Robot User scope discovery failed"
 	}
 
 	return RobotUserCapabilitiesResponse{
-		RobotUser:  ctx,
+		RobotUser:  robotCtx,
 		ToolAccess: toolAccess,
-		Success:    ctx.ScopeDiscoveryError == "",
+		Success:    robotCtx.ScopeDiscoveryError == "",
 		Message:    message,
 	}
+}
+
+func currentRobotUserCapabilities() RobotUserCapabilitiesResponse {
+	return buildCapabilitiesResponse(getRobotUserContext())
 }
 
 func getRobotUserCapabilities() *mcp_golang.ToolResponse {
@@ -545,25 +547,25 @@ func authorizeTool(toolName string) *mcp_golang.ToolResponse {
 	return nil
 }
 
-func registerScopedTool[T any](server *mcp_golang.Server, name, description string, handler func(args T) (*mcp_golang.ToolResponse, error)) error {
+func registerScopedTool[T any](server *mcp_golang.Server, name, description string, handler func(ctx context.Context, args T) (*mcp_golang.ToolResponse, error)) error {
 	if _, ok := toolRequiredScopes[name]; !ok {
 		return fmt.Errorf("missing scope mapping for scoped tool %q", name)
 	}
 
-	return server.RegisterTool(name, description, func(args T) (*mcp_golang.ToolResponse, error) {
+	return server.RegisterTool(name, description, func(ctx context.Context, args T) (*mcp_golang.ToolResponse, error) {
 		if denied := authorizeTool(name); denied != nil {
 			return denied, nil
 		}
 		if denied := enforceMCPLock(name, args); denied != nil {
 			return denied, nil
 		}
-		response, err := handler(args)
+		response, err := handler(ctx, args)
 		updateCreatedProjectAllowlistAfterTool(name, args, response, err)
 		return response, err
 	})
 }
 
-func mustRegisterScopedTool[T any](server *mcp_golang.Server, name, description string, handler func(args T) (*mcp_golang.ToolResponse, error)) {
+func mustRegisterScopedTool[T any](server *mcp_golang.Server, name, description string, handler func(ctx context.Context, args T) (*mcp_golang.ToolResponse, error)) {
 	if err := registerScopedTool(server, name, description, handler); err != nil {
 		logger.Fatalf("Failed to register %s tool: %v", name, err)
 	}
