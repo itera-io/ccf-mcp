@@ -124,16 +124,72 @@ Lock precedence and runtime behavior:
 - Runtime `mcp-lock` can only narrow scope within those hard limits.
 - If runtime `mcp-lock` includes IDs outside hard limits, the request is rejected.
 - If no hard limits and no runtime lock are set, MCP is unrestricted.
+- Projects created through `create-project` and `create-virtual-cluster` are auto-added to an allowlist and treated as additional allowed project IDs alongside hard-limit projects.
+- Auto-added project IDs are persisted in a local state file (`/tmp/cloudera_cloud_factory_mcp_lock_state.json` by default, configurable with `MCP_LOCK_STATE_PATH`).
 
 ## Usage
 
 ### Start the server
 
+**stdio transport** (default — for Claude Desktop, Claude Code, and other stdio-based clients):
+
 ```bash
 ./cloudera-cloud-factory-mcp
 ```
 
-The server communicates over MCP stdio transport.
+**HTTP transport** (for network-accessible deployments):
+
+```bash
+./cloudera-cloud-factory-mcp --transport http --addr :8080 --endpoint /mcp
+```
+
+On startup the server prints the listening URLs to stderr:
+
+```
+MCP HTTP server listening — endpoint: http://localhost:8080/mcp  health: http://localhost:8080/health
+```
+
+#### HTTP transport flags
+
+| Flag | Default | Description |
+|-------------|---------|----------------------------------------------|
+| `--transport` | `stdio` | Transport type: `stdio` or `http` |
+| `--addr` | `:8080` | Listen address |
+| `--endpoint` | `/mcp` | HTTP path for the MCP handler |
+
+### Authentication in HTTP transport mode
+
+In HTTP transport mode credentials are **not** loaded from environment variables. Instead, each request must supply them as HTTP headers:
+
+| Header | Description |
+|-------------------|-------------------------------------------|
+| `X-CCF-Access-Key` | Robot User access key |
+| `X-CCF-Secret-Key` | Robot User secret key |
+| `X-CCF-Api-Host` | API host (optional, overrides the default) |
+
+Example:
+
+```bash
+curl -X POST http://localhost:8080/mcp \
+  -H "Content-Type: application/json" \
+  -H "X-CCF-Access-Key: your-access-key" \
+  -H "X-CCF-Secret-Key: your-secret-key" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list-projects","arguments":{}}}' \
+  | jq .
+```
+
+#### Unauthenticated endpoints
+
+The following MCP methods are allowed **without credentials** and are used during the standard MCP connection handshake:
+
+| Method | Purpose |
+|----------------------------|--------------------------|
+| `initialize` | Protocol negotiation |
+| `notifications/initialized` | Client ready notification |
+| `ping` | Keepalive |
+| `tools/list` | Enumerate available tools |
+
+All other methods (`tools/call`, etc.) require valid `X-CCF-Access-Key` and `X-CCF-Secret-Key` headers and return `401 Unauthorized` if they are missing or invalid.
 
 ### Print version information
 
@@ -198,6 +254,7 @@ The permission key format is `mcp__<server-name>__<tool-name>`. The value is mat
 The server currently exposes tooling across these areas:
 
 - Project management: create, list, inspect, commit, wait, and delete projects
+- Cluster provisioning: create a full Kubernetes cluster via `create-cluster` (project + nodes + commit + optional wait)
 - Virtual clusters: create, list, and delete virtual clusters
 - Kubernetes: deploy YAML, patch resources, list resources, create or fetch kubeconfigs
 - Cluster nodes and servers: add servers to projects, list them, and remove them
@@ -216,6 +273,9 @@ The server currently exposes tooling across these areas:
 - Scope-aware tools fail fast with a structured JSON error when the Robot User lacks required access.
 - All tool responses are JSON, not free-form text.
 - After adding Kubernetes servers or making standalone VM changes, call `commit-project` to provision them.
+- `create-cluster` is the recommended path for end-to-end cluster creation because it avoids the empty-project-only flow.
+- `create-cluster` accepts explicit `kubernetesProfileId` / `alertingProfileId`; when omitted it auto-selects only when a single deterministic profile exists, otherwise it returns an explicit JSON error asking for profile IDs.
+- `create-cluster` can auto-pick node flavors from the target cloud credential's available flavors (or accept explicit flavor overrides).
 - Standalone VM workflows may require binding images and flavors to the project first.
 - In general, user requests for a "VM" or "server" map to standalone VM workflows, while "node" usually means adding capacity to a Kubernetes cluster.
 
